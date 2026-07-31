@@ -1,0 +1,246 @@
+# Production stack for a single GCP VM.
+#
+# - Runs prebuilt, immutable, SHA-tagged images only (no build:, no source mounts).
+# - Publishes ONLY Caddy (80/443). All other services are reachable solely on the
+#   private compose network.
+# - Every secret is required (no dev fallbacks): compose fails fast if unset.
+# - Persistent state is bind-mounted under /srv/rbac-collab-rag/data so it survives the disk.
+#
+# Usage:
+#   docker compose -f docker-compose.prod.yml --env-file /etc/rbac-collab-rag/production.env up -d
+# Migrations / one-shot jobs (profile "jobs"), run before bringing up the app:
+#   docker compose -f docker-compose.prod.yml --env-file /etc/rbac-collab-rag/production.env \
+#       run --rm docmost-migrate
+#   docker compose -f docker-compose.prod.yml --env-file /etc/rbac-collab-rag/production.env \
+#       run --rm rag-migrate
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+
+  # ── Ingress ────────────────────────────────────────────────────────────────
+  caddy:
+    image: caddy:2.8-alpine
+    depends_on:
+      - docmost
+    environment:
+      DOMAIN: "${DOMAIN:?set DOMAIN (e.g. :80 before DNS, docs.example.com after)}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/rbac-collab-rag/data/caddy/data:/data
+      - /srv/rbac-collab-rag/data/caddy/config:/config
+    logging: *default-logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # ── Docmost ──────────────────────────────────────────────────────────────
+  docmost:
+    image: "${DOCMOST_IMAGE:?set DOCMOST_IMAGE to an immutable SHA-tagged image}"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      minio-buckets:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      CLOUD_RUNTIME: local
+      # Self-hosted single-workspace mode: enables the first-run /setup/register
+      # flow and the "no workspace -> setup" redirect. AiChatModule/RAG load
+      # unconditionally (app.module.ts), so CLOUD does NOT gate them.
+      CLOUD: "false"
+      APP_URL: "${APP_URL:?set APP_URL}"
+      APP_SECRET: "${APP_SECRET:?set APP_SECRET}"
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
+      DATABASE_MAX_POOL: "${DATABASE_MAX_POOL:-10}"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
+      # Docmost migrates on startup via its in-app Kysely migrator (the standalone
+      # migrate.js CLI is broken in this overlaid image). Safe on a single VM.
+      RUN_MIGRATIONS_ON_STARTUP: "true"
+      STORAGE_DRIVER: s3
+      AWS_S3_ENDPOINT: "http://minio:9000"
+      AWS_S3_BUCKET: "${AWS_S3_BUCKET:-docmost-files}"
+      AWS_S3_REGION: "${AWS_S3_REGION:-us-east-1}"
+      AWS_S3_ACCESS_KEY_ID: "${MINIO_ROOT_USER:?set MINIO_ROOT_USER}"
+      AWS_S3_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}"
+      AWS_S3_FORCE_PATH_STYLE: "true"
+      # Public base for getUrl(); attachments themselves stream through the app.
+      AWS_S3_URL: "${APP_URL}"
+      RAG_SERVICE_URL: "http://rag-service:8000"
+      RAG_INTERNAL_TOKEN: "${RAG_INTERNAL_TOKEN:?set RAG_INTERNAL_TOKEN}"
+    logging: *default-logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+
+  # One-shot migration runner. Profile "jobs" keeps it out of `up`.
+  docmost-migrate:
+    image: "${DOCMOST_IMAGE:?set DOCMOST_IMAGE}"
+    entrypoint: ["node", "apps/server/dist/database/migrate.js", "latest"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
+      DATABASE_MAX_POOL: "2"
+    profiles: ["jobs"]
+    logging: *default-logging
+
+  # ── Custom RAG Service ───────────────────────────────────────────────────
+  rag-service:
+    image: "${RAG_IMAGE:?set RAG_IMAGE to an immutable SHA-tagged image}"
+    depends_on:
+      db:
+        condition: service_healthy
+      minio-buckets:
+        condition: service_completed_successfully
+    environment:
+      ENV: production
+      # Needed to decrypt the per-workspace AI config (OpenAI key etc.) that
+      # Docmost encrypts with APP_SECRET and stores in the DB.
+      APP_SECRET: "${APP_SECRET:?set APP_SECRET}"
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
+      STORAGE_BACKEND: "minio"
+      STORAGE_ENDPOINT: "http://minio:9000"
+      STORAGE_BUCKET: "${RAG_STORAGE_BUCKET:-rag-documents}"
+      STORAGE_ACCESS_KEY: "${MINIO_ROOT_USER}"
+      STORAGE_SECRET_KEY: "${MINIO_ROOT_PASSWORD}"
+      AWS_REGION: "${AWS_S3_REGION:-us-east-1}"
+      DOCMOST_BASE_URL: "http://docmost:3000"
+      # Inbound auth (validates X-Internal-RAG-Token) and outbound calls to Docmost.
+      RAG_INTERNAL_TOKEN: "${RAG_INTERNAL_TOKEN:?set RAG_INTERNAL_TOKEN}"
+      DOCMOST_INTERNAL_TOKEN: "${RAG_INTERNAL_TOKEN}"
+      # Serialize ingestion on a small VM so concurrent PDF parsing can't double up RAM.
+      INGEST_WORKER_CONCURRENCY: "${INGEST_WORKER_CONCURRENCY:-1}"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health/ready').status==200 else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+
+  # One-shot RAG schema migration / repair. Add --reindex-embeddings only when
+  # deliberately rebuilding vectors after an embedder dimension change.
+  rag-migrate:
+    image: "${RAG_IMAGE:?set RAG_IMAGE}"
+    entrypoint: ["python", "-m", "db.migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ENV: production
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
+      RAG_INTERNAL_TOKEN: "${RAG_INTERNAL_TOKEN}"
+    profiles: ["jobs"]
+    logging: *default-logging
+
+  # ── PostgreSQL + pgvector ────────────────────────────────────────────────
+  db:
+    image: pgvector/pgvector:pg17
+    # Tuned conservatively for a small (4 GB) VM shared with the rest of the stack.
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=768MB"
+      - "-c"
+      - "max_connections=50"
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:?set POSTGRES_DB}"
+      POSTGRES_USER: "${POSTGRES_USER:?set POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}"
+    volumes:
+      - /srv/rbac-collab-rag/data/postgres:/var/lib/postgresql/data
+      # Creates the pgvector/pgcrypto/uuid-ossp extensions + dispatch table on
+      # first init. Provided alongside this compose file by the deploy tooling.
+      - ./init.sql:/docker-entrypoint-initdb.d/01-rag.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  # ── Redis (authenticated) ─────────────────────────────────────────────────
+  redis:
+    image: redis:8
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}"]
+    volumes:
+      - /srv/rbac-collab-rag/data/redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+    logging: *default-logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # ── MinIO (private S3-compatible object storage) ───────────────────────────
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?set MINIO_ROOT_USER}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}"
+    volumes:
+      - /srv/rbac-collab-rag/data/minio:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ── Bucket bootstrap ────────────────────────────────────────────────────
+  minio-buckets:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+        mc mb --ignore-existing local/${AWS_S3_BUCKET:-docmost-files} &&
+        mc mb --ignore-existing local/${RAG_STORAGE_BUCKET:-rag-documents}
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD}"
+    logging: *default-logging
+    restart: "no"

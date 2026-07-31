@@ -1,0 +1,22 @@
+# Direct dependencies, pinned to exact versions for reproducible builds.
+# The production image installs from requirements.lock (the full resolved set,
+# including transitive deps). Regenerate the lock after editing this file — see
+# the header of requirements.lock for the command.
+fastapi==0.138.0
+uvicorn[standard]==0.49.0
+asyncpg==0.31.0
+sqlalchemy[asyncio]==2.0.51
+pgvector==0.4.2
+pydantic==2.13.4
+pydantic-settings==2.14.2
+httpx==0.28.1
+python-multipart==0.0.32
+alembic==1.18.4
+# PDF parsing
+pymupdf==1.27.2.3
+# Object storage
+minio==7.2.20
+boto3==1.43.36
+# LLM (kept on the v1 API line — v2 is a breaking change for the adapter)
+openai==1.109.1
+cryptography==49.0.0

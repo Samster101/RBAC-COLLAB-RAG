@@ -1,0 +1,39 @@
+.header, .navbar, .aside {
+  background-color: var(--mantine-color-dark-8) !important;
+}
+
+.topNavbar {
+  position: fixed;
+  top: 45px;
+  left: 0;
+  right: 0;
+  z-index: 100;
+}
+
+.navbar, .aside {
+  margin-top: 45px;
+  @media (max-width: $mantine-breakpoint-sm) {
+    width: 350px;
+  }
+}
+
+.aside {
+  background-color: var(--mantine-color-body) !important;
+  @media (max-width: $mantine-breakpoint-sm) {
+    margin-top: 45px;
+  }
+}
+
+.resizeHandle {
+  width: 3px;
+  cursor: col-resize;
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+
+  &:hover, &:active {
+    width: 5px;
+    background: var(--mantine-primary-color-filled);
+  }
+}

@@ -1,0 +1,12 @@
+[Unit]
+Description=RBAC-COLLAB-RAG daily PostgreSQL logical backup to GCS
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+# ENV_FILE / PROJECT_ID can be overridden here if needed.
+ExecStart=/opt/rbac-collab-rag/backup/pg-backup.sh
+# Keep failures visible in `systemctl status` / journal.
+StandardOutput=journal
+StandardError=journal

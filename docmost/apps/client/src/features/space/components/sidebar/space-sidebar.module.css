@@ -1,0 +1,108 @@
+.navbar {
+    height: 100%;
+    width: 100%;
+    padding: 0;
+    padding-top: 0;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+    background: var(--mantine-color-dark-8);
+}
+
+.section {
+    margin-bottom: var(--mantine-spacing-sm);
+    padding: 8px;
+
+    &:not(:last-of-type) {
+        border-bottom: 1px solid rgba(255,255,255,0.06);
+    }
+}
+
+.sectionPages {
+    margin-bottom: 0;
+    overflow-y: hidden;
+
+    .pages {
+        height: 100%;
+        padding-bottom: 26px;
+    }
+}
+
+.menuItems {
+    padding-left: 4px;
+    padding-right: 4px;
+    padding-bottom: 4px;
+}
+
+.menu {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    font-size: 11px;
+    padding: 7px 9px;
+    border-radius: 6px;
+    font-weight: 500;
+    color: rgba(255,255,255,0.45);
+    font-family: var(--mantine-font-family);
+    transition: all 0.12s;
+
+    &:hover {
+        background-color: rgba(255,255,255,0.06);
+        color: rgba(255,255,255,0.8);
+    }
+}
+
+.menuItemInner {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    gap: 8px;
+}
+
+.menuItemIcon {
+    color: rgba(255,255,255,0.45);
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+}
+
+.pages {
+    padding-left: 4px;
+    padding-right: 4px;
+    padding-bottom: var(--mantine-spacing-md);
+}
+
+.pagesHeader {
+    padding-left: 10px;
+    padding-right: 8px;
+    margin-bottom: 4px;
+
+    .mantine-Text-root {
+        color: rgba(255,255,255,0.2) !important;
+        font-size: 8px !important;
+        letter-spacing: 0.15em;
+        text-transform: uppercase;
+        font-weight: 600;
+    }
+}
+
+.pageLink {
+    display: block;
+    padding: rem(8px) var(--mantine-spacing-xs);
+    text-decoration: none;
+    border-radius: var(--mantine-radius-sm);
+    font-size: var(--mantine-font-size-xs);
+    color: rgba(255,255,255,0.45);
+    line-height: 1;
+    font-weight: 500;
+
+    &:hover {
+        background-color: rgba(255,255,255,0.06);
+        color: rgba(255,255,255,0.8);
+    }
+}
+
+.activeButton {
+    background: rgba(252, 198, 164, 0.12);
+    color: var(--mantine-primary-color-filled);
+}

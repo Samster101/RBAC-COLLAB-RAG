@@ -1,0 +1,125 @@
+services:
+  docmost:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      minio-buckets:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      CLOUD_RUNTIME: local
+      CLOUD: 'true'
+      APP_URL: 'http://localhost:3000'
+      APP_SECRET: 'REPLACE_WITH_LONG_SECRET_AT_LEAST_32_CHARS!!'
+      DATABASE_URL: 'postgresql://docmost:STRONG_DB_PASSWORD@db:5432/docmost'
+      DATABASE_MAX_POOL: '5'
+      REDIS_URL: 'redis://redis:6379'
+      RUN_MIGRATIONS_ON_STARTUP: 'true'
+      STORAGE_DRIVER: s3
+      AWS_S3_ENDPOINT: 'http://minio:9000'
+      AWS_S3_BUCKET: docmost-files
+      AWS_S3_REGION: us-east-1
+      AWS_S3_ACCESS_KEY_ID: minioadmin
+      AWS_S3_SECRET_ACCESS_KEY: minioadmin
+      AWS_S3_FORCE_PATH_STYLE: 'true'
+      AWS_S3_URL: 'http://localhost:9000'
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  # One-shot job container — same image, different entrypoint.
+  # Usage:
+  #   docker compose run --rm docmost-job node apps/server/dist/database/migrate.js
+  #   docker compose run --rm docmost-job node apps/server/dist/core/ai-chat/scripts/bulk-sync-pages.js
+  docmost-job:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: []
+    depends_on:
+      db:
+        condition: service_healthy
+      minio-buckets:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      CLOUD_RUNTIME: local
+      DATABASE_URL: 'postgresql://docmost:STRONG_DB_PASSWORD@db:5432/docmost'
+      DATABASE_MAX_POOL: '2'
+      REDIS_URL: 'redis://redis:6379'
+      STORAGE_DRIVER: s3
+      AWS_S3_ENDPOINT: 'http://minio:9000'
+      AWS_S3_BUCKET: docmost-files
+      AWS_S3_REGION: us-east-1
+      AWS_S3_ACCESS_KEY_ID: minioadmin
+      AWS_S3_SECRET_ACCESS_KEY: minioadmin
+      AWS_S3_FORCE_PATH_STYLE: 'true'
+      AWS_S3_URL: 'http://localhost:9000'
+    profiles:
+      - jobs
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  minio-buckets:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/docmost-files
+    restart: "no"
+
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: docmost
+      POSTGRES_USER: docmost
+      POSTGRES_PASSWORD: STRONG_DB_PASSWORD
+    restart: unless-stopped
+    ports:
+      - "5434:5432"
+    volumes:
+      - db_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docmost -d docmost"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:8
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+
+volumes:
+  db_data:
+  redis_data:
+  minio_data:

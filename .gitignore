@@ -1,0 +1,43 @@
+# macOS
+.DS_Store
+
+# Local assistant/session notes.
+.claude/
+claudememory.markdown
+CLAUDE.md
+
+# Environment files can contain real credentials. Commit templates only.
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.production.template
+docmost/.env
+
+# OAuth / cloud credential exports.
+client_secret_*.json
+credentials*.json
+service-account*.json
+*-service-account.json
+*.pem
+*.key
+
+# Local/private import payloads.
+test-upload-doc-hub/
+docmost/wiki-import.zip
+docmost/docmost-wiki/
+
+# Terraform has been removed from this public repo. Keep any local leftovers out.
+infra/terraform/
+infra/bootstrap/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+crash.log
+crash.*.log
+
+# Decrypted local copy if you later move to SOPS (keep the .enc, not this):
+.env.production.dec

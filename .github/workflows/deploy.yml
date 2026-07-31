@@ -1,0 +1,87 @@
+name: Deploy to prod VM
+
+# Continuous deployment: every push to master builds SHA-tagged images, pushes
+# them to Artifact Registry, and deploys to the VM over IAP. The smoke test in
+# remote-deploy.sh is the safety gate — a failed deploy aborts and reports.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false # never interrupt an in-flight deploy
+
+permissions:
+  contents: read
+  id-token: write # for Workload Identity Federation
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      REGION: us-east1
+      REPO: rbac-collab-rag
+      ZONE: us-east1-b
+      VM_NAME: pbrag-vm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve image tag
+        id: vars
+        run: echo "sha=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to GCP (WIF, keyless)
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
+
+      - name: Free runner disk space
+        run: |
+          echo "Before cleanup:"
+          df -h
+          docker system prune -af
+          docker builder prune -af
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          echo "After cleanup:"
+          df -h
+
+      - name: Build & push images
+        env:
+          BASE: ${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ env.REPO }}
+          SHA: ${{ steps.vars.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker build -t "$BASE/rag-service:$SHA" -t "$BASE/rag-service:latest" ./rag-service
+          docker build -t "$BASE/docmost:$SHA"     -t "$BASE/docmost:latest"     ./docmost
+          docker push "$BASE/rag-service:$SHA"
+          docker push "$BASE/rag-service:latest"
+          docker push "$BASE/docmost:$SHA"
+          docker push "$BASE/docmost:latest"
+
+      - name: Deploy to VM (over IAP)
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          IMAGE_SHA: ${{ steps.vars.outputs.sha }}
+          ENV_FILE: /tmp/rbac-collab-rag-production.env
+          PRODUCTION_ENV_B64: ${{ secrets.PRODUCTION_ENV_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$PRODUCTION_ENV_B64"
+          printf '%s' "$PRODUCTION_ENV_B64" | base64 -d > "$ENV_FILE"
+          chmod 600 "$ENV_FILE"
+          ./deploy/deploy.sh
+
+      - name: Summary
+        if: always()
+        run: echo "Deployed SHA ${{ steps.vars.outputs.sha }} to ${{ env.VM_NAME }}" >> "$GITHUB_STEP_SUMMARY"

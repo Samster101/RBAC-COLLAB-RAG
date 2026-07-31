@@ -1,0 +1,35 @@
+.root {
+    height: 32px;
+    padding-left: 10px;
+    padding-right: 4px;
+    border-radius: 6px;
+    color: var(--mantine-color-dimmed);
+    border: 1px solid rgba(0,0,0,0.07);
+    background: var(--mantine-color-default-hover);
+    font-size: 10px;
+    font-family: var(--mantine-font-family);
+
+    @mixin dark {
+        border-color: var(--mantine-color-dark-4);
+        background-color: var(--mantine-color-dark-6);
+    }
+}
+
+.shortcut {
+    font-size: 7px;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 4px;
+    border: 1px solid rgba(0,0,0,0.07);
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+    color: var(--mantine-color-dimmed);
+    background: var(--mantine-color-body);
+
+    @mixin dark {
+        color: var(--mantine-color-dark-0);
+        border-color: var(--mantine-color-dark-7);
+        background-color: var(--mantine-color-dark-7);
+    }
+}

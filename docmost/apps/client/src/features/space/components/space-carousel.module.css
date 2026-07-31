@@ -1,0 +1,28 @@
+.card {
+  background-color: var(--mantine-color-body);
+  width: 220px;
+  border: 1px solid rgba(0,0,0,0.05);
+  border-radius: 10px;
+
+  @mixin hover {
+    box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+    transform: scale(1.02);
+  }
+}
+
+.cardSection {
+  background: linear-gradient(135deg, var(--mantine-color-blue-7), var(--mantine-primary-color-filled));
+  border-radius: 10px 10px 0 0;
+  padding: 16px;
+  min-height: 60px;
+}
+
+.title {
+  font-family: var(--mantine-font-family);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mantine-color-dark-8);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}

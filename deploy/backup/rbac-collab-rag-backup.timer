@@ -1,0 +1,11 @@
+[Unit]
+Description=Run RBAC-COLLAB-RAG PostgreSQL backup daily
+
+[Timer]
+# 02:30 UTC daily, offset from the 08:00 disk-snapshot window.
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

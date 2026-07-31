@@ -1,0 +1,80 @@
+name: Release (build & push images)
+
+# Manual, operator-triggered. Builds immutable SHA-tagged images and pushes them
+# to Artifact Registry. VM deployment stays a separate, explicit operator action
+# (deploy/deploy.sh) — this workflow never touches the running VM.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref (branch, tag, or SHA) to build"
+        required: true
+        default: master
+
+permissions:
+  contents: read
+  id-token: write # required for Workload Identity Federation
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    env:
+      REGION: us-east1
+      REPO: pbrag
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref }}
+
+      - name: Resolve image tag
+        id: vars
+        run: echo "sha=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to GCP (WIF, no key files)
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
+
+      - name: Free runner disk space
+        run: |
+          echo "Before cleanup:"
+          df -h
+          docker system prune -af
+          docker builder prune -af
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          echo "After cleanup:"
+          df -h
+
+      - name: Build & push
+        env:
+          BASE: ${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ env.REPO }}
+          SHA: ${{ steps.vars.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker build -t "$BASE/rag-service:$SHA" -t "$BASE/rag-service:latest" ./rag-service
+          docker build -t "$BASE/docmost:$SHA"     -t "$BASE/docmost:latest"     ./docmost
+          docker push "$BASE/rag-service:$SHA"
+          docker push "$BASE/rag-service:latest"
+          docker push "$BASE/docmost:$SHA"
+          docker push "$BASE/docmost:latest"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Release built"
+            echo ""
+            echo "- \`DOCMOST_IMAGE=${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ env.REPO }}/docmost:${{ steps.vars.outputs.sha }}\`"
+            echo "- \`RAG_IMAGE=${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ env.REPO }}/rag-service:${{ steps.vars.outputs.sha }}\`"
+            echo ""
+            echo "Deploy: \`PROJECT_ID=… IMAGE_SHA=${{ steps.vars.outputs.sha }} ./deploy/deploy.sh\`"
+          } >> "$GITHUB_STEP_SUMMARY"

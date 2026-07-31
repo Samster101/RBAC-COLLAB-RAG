@@ -1,0 +1,172 @@
+services:
+
+  # ── Docmost ──────────────────────────────────────────────────────────────
+  docmost:
+    build:
+      context: ./docmost
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      minio-buckets:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.local
+        required: false
+    environment:
+      NODE_ENV: production
+      CLOUD_RUNTIME: local
+      CLOUD: "true"
+      APP_URL: "${APP_URL:-http://localhost:3000}"
+      DATABASE_URL: "postgresql://docmost:docmost@db:5432/docmost"
+      DATABASE_MAX_POOL: "5"
+      REDIS_URL: "redis://redis:6379"
+      RUN_MIGRATIONS_ON_STARTUP: "true"
+      STORAGE_DRIVER: s3
+      AWS_S3_ENDPOINT: "http://minio:9000"
+      AWS_S3_BUCKET: docmost-files
+      AWS_S3_REGION: us-east-1
+      AWS_S3_ACCESS_KEY_ID: minioadmin
+      AWS_S3_SECRET_ACCESS_KEY: minioadmin
+      AWS_S3_FORCE_PATH_STYLE: "true"
+      AWS_S3_URL: "http://localhost:9000"
+      # Custom RAG service
+      RAG_SERVICE_URL: "http://rag-service:8000"
+      RAG_INTERNAL_TOKEN: "${RAG_INTERNAL_TOKEN:-}"
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  # One-shot job runner (migrations, bulk-sync scripts)
+  docmost-job:
+    build:
+      context: ./docmost
+      dockerfile: Dockerfile
+    entrypoint: []
+    depends_on:
+      db:
+        condition: service_healthy
+      minio-buckets:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      CLOUD_RUNTIME: local
+      DATABASE_URL: "postgresql://docmost:docmost@db:5432/docmost"
+      DATABASE_MAX_POOL: "2"
+      REDIS_URL: "redis://redis:6379"
+      STORAGE_DRIVER: s3
+      AWS_S3_ENDPOINT: "http://minio:9000"
+      AWS_S3_BUCKET: docmost-files
+      AWS_S3_REGION: us-east-1
+      AWS_S3_ACCESS_KEY_ID: minioadmin
+      AWS_S3_SECRET_ACCESS_KEY: minioadmin
+      AWS_S3_FORCE_PATH_STYLE: "true"
+      AWS_S3_URL: "http://localhost:9000"
+    profiles:
+      - jobs
+
+  # ── Custom RAG Service ───────────────────────────────────────────────────
+  rag-service:
+    build:
+      context: ./rag-service
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      minio-buckets:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.local
+        required: false
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://docmost:docmost@db:5432/docmost"
+      STORAGE_BACKEND: "minio"
+      STORAGE_ENDPOINT: "http://minio:9000"
+      STORAGE_BUCKET: "rag-documents"
+      STORAGE_ACCESS_KEY: "minioadmin"
+      STORAGE_SECRET_KEY: "minioadmin"
+      AWS_REGION: "us-east-1"
+      DOCMOST_BASE_URL: "http://docmost:3000"
+      DOCMOST_INTERNAL_TOKEN: "${RAG_INTERNAL_TOKEN:-}"
+      RAG_INTERNAL_TOKEN: "${RAG_INTERNAL_TOKEN:-}"
+    # Dev override: enable hot reload against the bind-mounted source. The image
+    # default (no --reload) is what production uses.
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./rag-service:/app   # hot-reload in dev
+    restart: unless-stopped
+
+  # ── PostgreSQL + pgvector ────────────────────────────────────────────────
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: docmost
+      POSTGRES_USER: docmost
+      POSTGRES_PASSWORD: docmost
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./rag-service/db/init.sql:/docker-entrypoint-initdb.d/01-rag.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docmost -d docmost"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Redis ────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:8
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+  # ── MinIO (local S3-compatible object storage) ─────────────────────────
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"   # MinIO console UI
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Bucket bootstrap ────────────────────────────────────────────────────
+  minio-buckets:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/docmost-files &&
+        mc mb --ignore-existing local/rag-documents
+    restart: "no"
+
+volumes:
+  db_data:
+  redis_data:
+  minio_data:
